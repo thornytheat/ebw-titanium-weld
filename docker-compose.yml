@@ -1,0 +1,8 @@
+services:
+  app:
+    build: .
+    ports:
+      - "18424:8080"
+    environment:
+      - PYTHONPATH=/app/src
+      - EBW_DB_PATH=/app/ebw_weld_state.sqlite3

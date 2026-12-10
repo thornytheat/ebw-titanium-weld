@@ -1,0 +1,14 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ebw-titanium-weld"
+version = "0.1.0"
+description = "Vacuum electron-beam titanium hull weld-penetration micro-batch gradient accumulation and reorder-equivalent alignment engine"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
