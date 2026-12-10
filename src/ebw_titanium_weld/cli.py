@@ -13,6 +13,7 @@ from ebw_titanium_weld.bead_parity_bench.service import (
     BeadParityBenchService,
     generate_synthetic_weld_frames,
 )
+from ebw_titanium_weld.acceptance import run_narrative_acceptance
 from ebw_titanium_weld.http_api import create_http_server
 from ebw_titanium_weld.pipeline import WeldAlignmentPipeline
 
@@ -65,6 +66,7 @@ def run_demo() -> dict[str, Any]:
             "active_revision": overview["active_spec"]["revision"],
             "quarantine_count": overview["quarantine_count"],
             "updated_weights": overview["active_spec"]["weights"],
+            "chamber_calibrations": overview.get("chamber_calibrations", {}),
             "commits": commits,
         }
     finally:
@@ -79,6 +81,18 @@ def run_bench(items: int, batches: int) -> dict[str, Any]:
         "command": "bench",
         **report.to_dict(),
     }
+
+
+def run_perf(items: int, batches: int) -> dict[str, Any]:
+    """Run the voltage-varied large-batch 2x tail/memory baseline probe."""
+    bench = BeadParityBenchService()
+    report = bench.run_large_batch_perf_probe(items=items, batches=batches)
+    return report.to_dict()
+
+
+def run_acceptance() -> dict[str, Any]:
+    """Run the seven narrative hardening acceptance scenarios."""
+    return run_narrative_acceptance()
 
 
 def run_fault_replay() -> dict[str, Any]:
@@ -104,9 +118,20 @@ def build_parser() -> argparse.ArgumentParser:
     bench_parser.add_argument("--items", type=int, default=400, help="Total pulse frames.")
     bench_parser.add_argument("--batches", type=int, default=10, help="Micro-batch count.")
 
+    perf_parser = subparsers.add_parser(
+        "perf", help="Voltage-varied large-batch P95 tail and peak-memory 2x baseline probe."
+    )
+    perf_parser.add_argument("--items", type=int, default=2000, help="Total pulse frames per leg.")
+    perf_parser.add_argument("--batches", type=int, default=20, help="Micro-batch count.")
+
     subparsers.add_parser(
         "fault-replay",
         help="Run 6-mode numerical parity and fault isolation replay.",
+    )
+
+    subparsers.add_parser(
+        "acceptance",
+        help="Run narrative acceptance scenarios (spatter parity, group backfill, concurrency, chambers, perf).",
     )
 
     serve_parser = subparsers.add_parser("serve", help="Start HTTP API server.")
@@ -137,6 +162,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         )
         return 0
+    if args.subcommand == "perf":
+        print(
+            json.dumps(
+                run_perf(items=args.items, batches=args.batches),
+                ensure_ascii=False,
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return 0
+    if args.subcommand == "acceptance":
+        result = run_acceptance()
+        print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
+        return 0 if result["all_acceptance_passed"] else 1
     if args.subcommand == "fault-replay":
         result = run_fault_replay()
         print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))

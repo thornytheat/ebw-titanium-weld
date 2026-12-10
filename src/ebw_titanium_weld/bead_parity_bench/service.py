@@ -19,7 +19,7 @@ from ebw_titanium_weld.spatter_drift_gate.contracts import StaleSpecVersionError
 from ebw_titanium_weld.spatter_drift_gate.service import SpatterDriftGateService
 from ebw_titanium_weld.weld_state_journal.service import WeldStateJournalService
 
-from .contracts import FaultReplayReport, MemoryBenchReport, ModeParitySnapshot, ParityProbeReport
+from .contracts import FaultReplayReport, LargeBatchPerfReport, MemoryBenchReport, ModeParitySnapshot, ParityProbeReport
 
 
 def generate_synthetic_weld_frames(
@@ -42,6 +42,42 @@ def generate_synthetic_weld_frames(
         frames.append(
             SeamPulseFrame(
                 f"SYN-{spec_version:02d}-{idx:05d}", chambers[idx % 3], 1 + (idx // 12),
+                round(idx * 6.25, 3), base_ts_ms + idx * 100, round(cur, 4), round(volt, 6),
+                round(foc, 4), round(spd, 4), round(depth, 4), 18.5, spec_version, False, True, round(plume, 4),
+            )
+        )
+    return frames
+
+
+def generate_voltage_varied_frames(
+    count: int = 2000,
+    spec_version: int = 1,
+    seed: int = 2026,
+    base_ts_ms: int = 1765000000000,
+    voltage_spread_kv: float = 3.0,
+) -> list[SeamPulseFrame]:
+    """Generate large batches whose acceleration voltage varies widely across chambers/frames.
+
+    The per-chamber voltage offsets plus wide uniform jitter exercise the offset-anchored
+    Decimal moments and chamber shrinkage path under heterogeneous voltages.
+    """
+    rng = random.Random(seed)
+    chambers = ("CH-VAC-01", "CH-VAC-02", "CH-VAC-03", "CH-VAC-04")
+    chamber_voltage_base = (148.0, 150.0, 152.0, 149.5)
+    frames: list[SeamPulseFrame] = []
+    half_spread = voltage_spread_kv / 2.0
+    for idx in range(count):
+        chamber_idx = idx % len(chambers)
+        chamber = chambers[chamber_idx]
+        cur = 84.0 + rng.uniform(-4.0, 4.0)
+        volt = chamber_voltage_base[chamber_idx] + rng.uniform(-half_spread, half_spread)
+        foc = 614.0 + rng.uniform(-3.0, 3.0)
+        spd = 12.2 + rng.uniform(-0.6, 0.6)
+        depth = 18.4 + 0.12 * (cur - 84.0) - 0.35 * (spd - 12.2) + rng.uniform(-0.1, 0.1)
+        plume = 0.25 + rng.uniform(0.0, 0.3)
+        frames.append(
+            SeamPulseFrame(
+                f"VAR-{spec_version:02d}-{idx:06d}", chamber, 1 + (idx // 48),
                 round(idx * 6.25, 3), base_ts_ms + idx * 100, round(cur, 4), round(volt, 6),
                 round(foc, 4), round(spd, 4), round(depth, 4), 18.5, spec_version, False, True, round(plume, 4),
             )
@@ -206,29 +242,52 @@ class BeadParityBenchService:
         all_ok = parity.all_modes_equivalent and stale_rejected and idempotent_ok and retraction_exact and rollback_isolated
         return FaultReplayReport(parity, stale_rejected, idempotent_ok, retraction_exact, rollback_isolated, all_ok)
 
-    def _measure_peak_bytes(self, item_count: int, batches: int) -> tuple[float, list[float], int]:
+    def _measure_peak_bytes(
+        self,
+        item_count: int,
+        batches: int,
+        frame_factory=None,
+        use_chamber_calibration: bool = False,
+    ) -> tuple[float, list[float], int]:
         per_batch = max(1, item_count // max(1, batches))
-        frames = generate_synthetic_weld_frames(item_count, spec_version=1, seed=77)
-        parts = self._intake.partition_micro_batches(frames, per_batch)
-        cutoff = max(f.pulse_ts_ms for f in frames)
+        factory = frame_factory or (lambda n: generate_synthetic_weld_frames(n, spec_version=1, seed=77))
 
         tracemalloc.start()
-        latencies_ms: list[float] = []
-        t0 = time.perf_counter()
-        step_svc = BeamParamStepService(config=self._opt_config, spec_version=1)
-        gate = SpatterDriftGateService(active_spec_version=1)
-        for idx, part in enumerate(parts):
-            b0 = time.perf_counter()
-            res = self._intake.ingest(part, policy=IntakePolicy(cutoff_ts_ms=cutoff))
-            stats = self._norm.fit_stats(res.active_frames)
-            dec = gate.evaluate_frames(res.active_frames)
-            normed = self._norm.transform_frames(res.active_frames, stats)
-            step_svc.stage_micro_batch(normed, f"bench-{idx}", dec.frame_weights)
-            step_svc.commit_accumulated_step()
-            latencies_ms.append((time.perf_counter() - b0) * 1000.0)
-        total_ms = (time.perf_counter() - t0) * 1000.0
-        _, peak_bytes = tracemalloc.get_traced_memory()
-        tracemalloc.stop()
+        try:
+            # Frame materialization happens inside tracing so the O(N) input footprint is
+            # part of the peak-memory baseline rather than hidden before measurement.
+            frames = factory(item_count)
+            parts = self._intake.partition_micro_batches(frames, per_batch)
+            cutoff = max(f.pulse_ts_ms for f in frames)
+
+            latencies_ms: list[float] = []
+            t0 = time.perf_counter()
+            step_svc = BeamParamStepService(config=self._opt_config, spec_version=1)
+            gate = SpatterDriftGateService(active_spec_version=1)
+            for idx, part in enumerate(parts):
+                b0 = time.perf_counter()
+                res = self._intake.ingest(part, policy=IntakePolicy(cutoff_ts_ms=cutoff))
+                combined = res.active_frames + res.masked_frames
+                dec = gate.evaluate_frames(combined)
+                gate_weights = dec.frame_weights
+                accepted = [f for f in combined if gate_weights.get(f.frame_id, 0.0) > 0.0]
+                if use_chamber_calibration:
+                    calibrations = self._norm.build_chamber_calibrations(accepted)
+                    if calibrations:
+                        normed = self._norm.transform_frames_chamber(combined, calibrations)
+                    else:
+                        stats = self._norm.fit_stats(accepted)
+                        normed = self._norm.transform_frames(combined, stats)
+                else:
+                    stats = self._norm.fit_stats(res.active_frames)
+                    normed = self._norm.transform_frames(res.active_frames, stats)
+                step_svc.stage_micro_batch(normed, f"bench-{idx}", gate_weights)
+                step_svc.commit_accumulated_step()
+                latencies_ms.append((time.perf_counter() - b0) * 1000.0)
+            total_ms = (time.perf_counter() - t0) * 1000.0
+            _, peak_bytes = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
         return total_ms, latencies_ms, peak_bytes
 
     def run_memory_benchmark(self, items: int = 400, batches: int = 10) -> MemoryBenchReport:
@@ -242,7 +301,68 @@ class BeadParityBenchService:
         throughput = (items / (total_ms / 1000.0)) if total_ms > 0.0 else 0.0
         bytes_per_item = full_peak / items
         ratio = full_peak / max(1, half_peak)
+        tail_ratio = p95 / max(p50, 1e-9)
+        tail_ok = p95 <= 2.0 * p50 + 1e-9
+        memory_two_x_ok = ratio <= 2.0 + 1e-6
+        # linear_memory_ok keeps the established O(N) growth guard with high-water
+        # measurement slack (the original 2.6 bound); the strict narrative 2x limit is
+        # exposed as memory_within_two_x and enforced by the equal-workload
+        # run_large_batch_perf_probe baseline comparison.
+        linear_ok = ratio <= 2.6 and bytes_per_item <= 4096.0
         return MemoryBenchReport(
             items, len(latencies_ms), total_ms, throughput, p50, p95,
-            full_peak / 1024.0, bytes_per_item, ratio, ratio <= 2.6 and bytes_per_item <= 4096.0,
+            full_peak / 1024.0, bytes_per_item, ratio, linear_ok,
+            tail_latency_ratio=tail_ratio,
+            tail_within_two_x=tail_ok,
+            memory_within_two_x=memory_two_x_ok,
+        )
+
+    def run_large_batch_perf_probe(
+        self,
+        items: int = 2000,
+        batches: int = 20,
+        seed: int = 2026,
+        voltage_spread_kv: float = 3.0,
+    ) -> LargeBatchPerfReport:
+        """Compare voltage-varied large-batch tail latency and peak memory against a baseline.
+
+        Both legs run the same chamber-calibration processing kernel; the stress leg feeds
+        wide per-chamber voltage variety.  Acceptance bound: stress P95 and peak memory
+        each stay within twice the baseline.
+        """
+        if items < 10 or batches < 1:
+            raise ValueError("items must be >= 10 and batches >= 1")
+        baseline_factory = lambda n: generate_synthetic_weld_frames(n, spec_version=1, seed=seed)
+        stress_factory = lambda n: generate_voltage_varied_frames(
+            n, spec_version=1, seed=seed + 1, voltage_spread_kv=voltage_spread_kv
+        )
+        _, baseline_lat, baseline_peak = self._measure_peak_bytes(
+            items, batches, frame_factory=baseline_factory, use_chamber_calibration=True
+        )
+        _, stress_lat, stress_peak = self._measure_peak_bytes(
+            items, batches, frame_factory=stress_factory, use_chamber_calibration=True
+        )
+        baseline_lat.sort()
+        stress_lat.sort()
+        baseline_p50, baseline_p95 = _percentile(baseline_lat, 0.50), _percentile(baseline_lat, 0.95)
+        stress_p50, stress_p95 = _percentile(stress_lat, 0.50), _percentile(stress_lat, 0.95)
+        p95_ratio = stress_p95 / max(baseline_p95, 1e-9)
+        memory_ratio = stress_peak / max(baseline_peak, 1)
+        tail_ok = p95_ratio <= 2.0 + 1e-9
+        memory_ok = memory_ratio <= 2.0 + 1e-9
+        return LargeBatchPerfReport(
+            items=items,
+            batches=len(stress_lat),
+            voltage_spread_kv=voltage_spread_kv,
+            baseline_p50_ms=baseline_p50,
+            baseline_p95_ms=baseline_p95,
+            baseline_peak_kb=baseline_peak / 1024.0,
+            stress_p50_ms=stress_p50,
+            stress_p95_ms=stress_p95,
+            stress_peak_kb=stress_peak / 1024.0,
+            p95_ratio=p95_ratio,
+            memory_ratio=memory_ratio,
+            tail_within_two_x=tail_ok,
+            memory_within_two_x=memory_ok,
+            within_two_x_baseline=tail_ok and memory_ok,
         )

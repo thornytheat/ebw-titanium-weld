@@ -121,3 +121,85 @@ class RollbackDirective:
             "invalidated_batch_keys": list(self.invalidated_batch_keys),
             "reason": self.reason,
         }
+
+
+@dataclass(frozen=True)
+class CalibrationPartRecord:
+    """Durable out-of-order micro-batch part of one calibration group."""
+
+    group_key: str
+    part_key: str
+    spec_version: int
+    chamber_ids: tuple[str, ...]
+    frame_count: int
+    active_count: int
+    payload_digest: str
+    frames: tuple[dict[str, object], ...]
+    created_at: str
+
+    def to_dict(self, include_frames: bool = True) -> dict[str, object]:
+        data: dict[str, object] = {
+            "group_key": self.group_key,
+            "part_key": self.part_key,
+            "spec_version": self.spec_version,
+            "chamber_ids": list(self.chamber_ids),
+            "frame_count": self.frame_count,
+            "active_count": self.active_count,
+            "payload_digest": self.payload_digest,
+            "created_at": self.created_at,
+        }
+        if include_frames:
+            data["frames"] = list(self.frames)
+        return data
+
+
+@dataclass(frozen=True)
+class CalibrationGroupRecord:
+    """Durable calibration group assembled from independently submitted micro-batch parts."""
+
+    group_key: str
+    spec_version: int
+    status: str
+    batch_key: str
+    part_count: int
+    payload_digest: str
+    created_at: str
+    finalized_at: str
+    parts: tuple[CalibrationPartRecord, ...] = ()
+
+    def to_dict(self, include_parts: bool = True, include_frames: bool = False) -> dict[str, object]:
+        data: dict[str, object] = {
+            "group_key": self.group_key,
+            "spec_version": self.spec_version,
+            "status": self.status,
+            "batch_key": self.batch_key,
+            "part_count": self.part_count,
+            "payload_digest": self.payload_digest,
+            "created_at": self.created_at,
+            "finalized_at": self.finalized_at,
+        }
+        if include_parts:
+            data["parts"] = [p.to_dict(include_frames=include_frames) for p in self.parts]
+        return data
+
+
+@dataclass(frozen=True)
+class CalibrationPartReceipt:
+    """Result of durably upserting one calibration micro-batch part."""
+
+    group_key: str
+    part_key: str
+    inserted: bool
+    group_status: str
+    part_count: int
+    payload_digest: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "group_key": self.group_key,
+            "part_key": self.part_key,
+            "inserted": self.inserted,
+            "group_status": self.group_status,
+            "part_count": self.part_count,
+            "payload_digest": self.payload_digest,
+        }

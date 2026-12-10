@@ -85,6 +85,9 @@ class MemoryBenchReport:
     bytes_per_item: float
     linear_memory_ratio: float
     linear_memory_ok: bool
+    tail_latency_ratio: float = 0.0
+    tail_within_two_x: bool = True
+    memory_within_two_x: bool = True
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -98,4 +101,46 @@ class MemoryBenchReport:
             "bytes_per_item": round(self.bytes_per_item, 2),
             "linear_memory_ratio": round(self.linear_memory_ratio, 3),
             "linear_memory_ok": self.linear_memory_ok,
+            "tail_latency_ratio": round(self.tail_latency_ratio, 4),
+            "tail_within_two_x": self.tail_within_two_x,
+            "memory_within_two_x": self.memory_within_two_x,
+        }
+
+
+@dataclass(frozen=True)
+class LargeBatchPerfReport:
+    """Tail-latency and peak-memory comparison of voltage-varied large batches vs baseline."""
+
+    items: int
+    batches: int
+    voltage_spread_kv: float
+    baseline_p50_ms: float
+    baseline_p95_ms: float
+    baseline_peak_kb: float
+    stress_p50_ms: float
+    stress_p95_ms: float
+    stress_peak_kb: float
+    p95_ratio: float
+    memory_ratio: float
+    tail_within_two_x: bool
+    memory_within_two_x: bool
+    within_two_x_baseline: bool
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "command": "perf",
+            "items": self.items,
+            "batches": self.batches,
+            "voltage_spread_kv": self.voltage_spread_kv,
+            "baseline_p50_ms": round(self.baseline_p50_ms, 4),
+            "baseline_p95_ms": round(self.baseline_p95_ms, 4),
+            "baseline_peak_kb": round(self.baseline_peak_kb, 2),
+            "stress_p50_ms": round(self.stress_p50_ms, 4),
+            "stress_p95_ms": round(self.stress_p95_ms, 4),
+            "stress_peak_kb": round(self.stress_peak_kb, 2),
+            "p95_ratio": round(self.p95_ratio, 4),
+            "memory_ratio": round(self.memory_ratio, 4),
+            "tail_within_two_x": self.tail_within_two_x,
+            "memory_within_two_x": self.memory_within_two_x,
+            "within_two_x_baseline": self.within_two_x_baseline,
         }

@@ -2,6 +2,7 @@
 
 from .contracts import (
     FaultReplayReport,
+    LargeBatchPerfReport,
     MemoryBenchReport,
     ModeParitySnapshot,
     ParityProbeReport,
@@ -9,13 +10,16 @@ from .contracts import (
 from .service import (
     BeadParityBenchService,
     generate_synthetic_weld_frames,
+    generate_voltage_varied_frames,
 )
 
 __all__ = [
     "BeadParityBenchService",
     "FaultReplayReport",
+    "LargeBatchPerfReport",
     "MemoryBenchReport",
     "ModeParitySnapshot",
     "ParityProbeReport",
     "generate_synthetic_weld_frames",
+    "generate_voltage_varied_frames",
 ]

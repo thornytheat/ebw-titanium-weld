@@ -1,6 +1,9 @@
 """SQLite WAL weld state ledger with BEGIN IMMEDIATE locking, idempotency, and rollback."""
 
 from .contracts import (
+    CalibrationGroupRecord,
+    CalibrationPartReceipt,
+    CalibrationPartRecord,
     CommitOutcome,
     ConcurrencyConflictError,
     IdempotencyConflictError,
@@ -12,6 +15,9 @@ from .contracts import (
 from .service import WeldStateJournalService
 
 __all__ = [
+    "CalibrationGroupRecord",
+    "CalibrationPartReceipt",
+    "CalibrationPartRecord",
     "CommitOutcome",
     "ConcurrencyConflictError",
     "IdempotencyConflictError",
